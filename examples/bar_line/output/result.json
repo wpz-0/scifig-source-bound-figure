@@ -1,0 +1,239 @@
+{
+  "schema": "scifig-result/1",
+  "case_id": "example",
+  "figure_id": "example_fig1",
+  "status": "complete",
+  "stage": "done",
+  "spec_file": "spec.json",
+  "issues": [],
+  "uncertainty": [
+    "8 marks come from values typed into the spec (data.inline) rather than a data file; they were transcribed by the agent from the cited source and should be checked against that source"
+  ],
+  "editable_source_file": [
+    {
+      "path": "example_fig1.svg",
+      "format": "svg",
+      "description": "vector drawing; every label stays editable text; each mark carries id, source row and value in <metadata id=\"scifig-meta\">",
+      "sha256": "da65841c37edcf346cd5504f569592db1237a9cd8f492e655abc6d628823080f"
+    },
+    {
+      "path": "figure_spec.json",
+      "format": "json",
+      "description": "resolved figure spec: data file, sheet, row and column for every mark, style preset, fonts",
+      "sha256": "b18055b7ef7918eb206419467ab36d3ef122d2fc0659a2e6af2c6092756cf22e"
+    },
+    {
+      "path": "data_map.csv",
+      "format": "csv",
+      "description": "one line per mark: mark id -> source file, row, column, value, error",
+      "sha256": "234c397662177998779ae06957bfe17b7e86869de3360eb9a625b9dd89154a5e"
+    }
+  ],
+  "export_files": [
+    {
+      "path": "example_fig1.svg",
+      "format": "svg",
+      "text_objects": 39,
+      "size_mm": [
+        89.0,
+        60.0
+      ],
+      "text_is_live": true,
+      "note": "text kept as <text> (svg.fonttype=none), editable in Illustrator/Inkscape",
+      "sha256": "da65841c37edcf346cd5504f569592db1237a9cd8f492e655abc6d628823080f",
+      "bytes": 37572
+    },
+    {
+      "path": "example_fig1.pdf",
+      "format": "pdf",
+      "pages": 1,
+      "size_mm": [
+        89.0,
+        60.0
+      ],
+      "fonts": [
+        "NotoSansCJKsc-Regular"
+      ],
+      "fonts_embedded": true,
+      "font_types": [
+        "Type0"
+      ],
+      "text_extractable": true,
+      "color_mode": "RGB (matplotlib PDF output is RGB; convert to CMYK only if the journal asks)",
+      "dpi_note": "vector graphics and embedded fonts; raster parts at savefig.dpi",
+      "sha256": "8e6f8f464669524ef17cda9fa94f9f563da7389e5fc8e5ab4ed904c475cc649a",
+      "bytes": 165248
+    },
+    {
+      "path": "example_fig1.png",
+      "format": "png",
+      "pixels": [
+        2102,
+        1417
+      ],
+      "mode": "RGB",
+      "dpi": [
+        600.0,
+        600.0
+      ],
+      "sha256": "41ce1bd36ec26553a9ac376a0f79601c9140ed5290a0ae9373f16b06b78105ba",
+      "bytes": 158806
+    }
+  ],
+  "provenance": {
+    "sources": [
+      {
+        "file": "example_source_data.csv",
+        "path": "/home/user/.doubao/agent_mode/workspace/sessions/38459325561726466/agents/m_0cwGyPSg5ix/scifig/submission/examples/bar_line/data/example_source_data.csv",
+        "sha256": "d0b269a19d72e367e4fe4f3441817ec9de2fff501e07ea7d81cc7a0b95b1c44c",
+        "sheet": null,
+        "header_row": 0,
+        "n_rows_total": 4,
+        "n_rows_used": 4,
+        "columns": [
+          "组别",
+          "处理",
+          "均值",
+          "标准差",
+          "n",
+          "样本数备注"
+        ],
+        "notes": [],
+        "rows_dropped": {
+          "filter": 0,
+          "row_range": 0
+        }
+      }
+    ],
+    "spec": "figure_spec.json",
+    "data_map": "data_map.csv",
+    "style_preset": "nature",
+    "fonts": [
+      "Noto Sans CJK SC"
+    ],
+    "matplotlib": "3.11.0",
+    "python": "3.12.11",
+    "command": "python3 scifig_build.py build --spec spec.json --out output"
+  },
+  "change_record": [
+    {
+      "kind": "initial_build",
+      "note": "first build from the spec; no earlier version to compare"
+    }
+  ],
+  "checks": {
+    "checks": [
+      {
+        "id": "editable_svg_text",
+        "status": "pass",
+        "detail": "SVG keeps 39 text objects as live <text>; no text was converted to outlines"
+      },
+      {
+        "id": "figure_size",
+        "status": "pass",
+        "detail": "89.0 x 60.0 mm (target 89.0 x 60.0 mm)",
+        "width_mm": 89.0,
+        "height_mm": 60.0
+      },
+      {
+        "id": "font_coverage",
+        "status": "pass",
+        "detail": "all drawn characters are covered by Noto Sans CJK SC"
+      },
+      {
+        "id": "glyph_render",
+        "status": "pass",
+        "detail": "no missing-glyph warnings while drawing"
+      },
+      {
+        "id": "text_not_clipped",
+        "status": "pass",
+        "detail": "all labels lie inside the canvas",
+        "count": 0
+      },
+      {
+        "id": "text_overlap",
+        "status": "pass",
+        "detail": "no overlapping labels",
+        "count": 0
+      },
+      {
+        "id": "data_encoding:a",
+        "status": "pass",
+        "detail": "4 marks agree with the source rows (max deviation 3.23e-09 of the axis range)",
+        "marks": 4
+      },
+      {
+        "id": "axis_labels:a",
+        "status": "pass",
+        "detail": "axis labels present as editable text"
+      },
+      {
+        "id": "units:a",
+        "status": "pass",
+        "detail": "axis labels carry units or are declared dimensionless"
+      },
+      {
+        "id": "category_labels:a",
+        "status": "pass",
+        "detail": "2 category labels present"
+      },
+      {
+        "id": "sample_size:a",
+        "status": "pass",
+        "detail": "sample sizes printed on the figure"
+      },
+      {
+        "id": "errorbars:a",
+        "status": "pass",
+        "detail": "4 error bars drawn; their meaning (sd) must be stated in the caption",
+        "error_types": [
+          "sd"
+        ]
+      },
+      {
+        "id": "data_encoding:b",
+        "status": "pass",
+        "detail": "8 marks agree with the source rows (max deviation 5.45e-09 of the axis range)",
+        "marks": 8
+      },
+      {
+        "id": "axis_labels:b",
+        "status": "pass",
+        "detail": "axis labels present as editable text"
+      },
+      {
+        "id": "units:b",
+        "status": "pass",
+        "detail": "axis labels carry units or are declared dimensionless"
+      },
+      {
+        "id": "legend:a",
+        "status": "pass",
+        "detail": "legend lists all 2 series in mapping order",
+        "entries": [
+          "溶剂对照",
+          "化合物A"
+        ]
+      },
+      {
+        "id": "legend:b",
+        "status": "pass",
+        "detail": "legend lists all 2 series in mapping order",
+        "entries": [
+          "溶剂对照",
+          "化合物A"
+        ]
+      }
+    ],
+    "summary": {
+      "pass": 17,
+      "warn": 0,
+      "fail": 0
+    },
+    "status": "pass"
+  },
+  "output_contract": {},
+  "unfilled_contract_fields": [],
+  "caption_draft": "caption_draft.md"
+}
