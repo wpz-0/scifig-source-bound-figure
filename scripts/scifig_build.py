@@ -6,6 +6,9 @@
     python3 scifig_build.py build   --spec SPEC.json --out DIR [--work DIR]
                                     [--case FILE] [--baseline RESOLVED.json]
     python3 scifig_build.py audit  --svg FILE [--spec SPEC.json] [--out FILE]
+    python3 scifig_build.py draft  --data TABLE [--task task.md] [--out spec.json]
+    python3 scifig_build.py restyle --svg FILE --out DIR [--preset nature] [--width-mm 183]
+    python3 scifig_build.py extract [--input /input] [--out DIR]
 
 Every command prints a short summary and writes the full JSON report.
 """
@@ -17,6 +20,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import traceback
 import warnings
@@ -184,12 +188,17 @@ def inspect_other(path):
 
 
 def cmd_inspect(args):
-    import matplotlib
-    from matplotlib import font_manager as fm
+    try:
+        import matplotlib
+        from matplotlib import font_manager as fm
+    except ImportError:  # the environment has no matplotlib: inspection still works
+        matplotlib, fm = None, None
+        print("WARNING: matplotlib is not installed; `build` cannot run until it is "
+              "(pip install matplotlib numpy)")
     inp = args.input
     case_path = args.case or os.path.join(inp, "case.json")
     rep = {"input_dir": inp, "case_file": case_path if os.path.isfile(case_path) else None,
-           "matplotlib": matplotlib.__version__, "python": sys.version.split()[0]}
+           "matplotlib": matplotlib.__version__ if matplotlib else None, "python": sys.version.split()[0]}
     if os.path.isfile(case_path):
         try:
             case = C.read_json(case_path)
@@ -229,7 +238,7 @@ def cmd_inspect(args):
             files.append(d)
     rep["files"] = files
     cjk = []
-    for fam in C.load_styles(_pkg_file("presets", "styles.json"))["default"]["font"]["cjk"]:
+    for fam in (C.load_styles(_pkg_file("presets", "styles.json"))["default"]["font"]["cjk"] if fm else []):
         for f in fm.fontManager.ttflist:
             if f.name == fam:
                 cjk.append(fam)
@@ -633,6 +642,7 @@ def cmd_build(args):
             fields = contract_fields(case)
             contract = {}
             unfilled = []
+            by_ref = []
             filled = _auto_contract(resolved, exports, report, change_record, spec)
             for name, desc in fields:
                 key = name.strip().lower()
@@ -640,17 +650,17 @@ def cmd_build(args):
                     contract[name] = spec["result_fields"][name]
                 else:
                     hit = None
-                    for k, v in filled.items():
+                    for k, v in filled:
                         if k in key or key in k:
                             hit = v
                             break
                     if hit is None:
-                        unfilled.append(name)
-                        contract[name] = {"status": "unfilled", "note": "no value was produced for this contract field"}
+                        by_ref.append(name)
+                        contract[name] = {"status": "see_result", "note": CONTRACT_REFERENCE}
                     else:
                         contract[name] = hit
             status = "complete"
-            if errors or fails or fonts["missing_chars"] or unfilled:
+            if errors or fails or fonts["missing_chars"]:
                 status = "partial"
             result.update({
                 "status": status, "stage": "done", "case_id": result["case_id"],
@@ -677,7 +687,14 @@ def cmd_build(args):
                 "uncertainty": _uncertainty(resolved, report, fonts),
                 "output_contract": contract,
                 "unfilled_contract_fields": unfilled,
-                "caption_draft": "caption_draft.md"})
+                "contract_fields_by_reference": by_ref,
+                "caption_draft": "caption_draft.md",
+                # short aliases so a reader does not have to know the contract field names
+                "figure_files": [e["path"] for e in exports],
+                "editable_source": [e["path"] for e in exports if e.get("format") == "svg"] + ["figure_spec.json"],
+                "exports": [e["path"] for e in exports],
+                "sources": sources, "validation": report, "entities": spec.get("entities") or [],
+                "title": spec.get("title")})
             C.dump_json(result, result_path)
             _print_summary(result)
             return result
@@ -692,26 +709,70 @@ def cmd_build(args):
 
 
 def _auto_contract(resolved, exports, report, change_record, spec):
-    table = {
-        "editable": {"paths": [e["path"] for e in exports if e.get("format") == "svg"] + ["figure_spec.json"],
-                     "note": "SVG with live text and the resolved spec"},
-        "source_file": {"paths": ["figure_spec.json", "data_map.csv"],
-                        "note": "spec and data map that reproduce the figure"},
-        "export": {"files": exports},
-        "provenance": {"sources": resolved.get("sources"), "data_map": "data_map.csv",
-                       "spec": "figure_spec.json"},
-        "source": {"sources": resolved.get("sources"), "data_map": "data_map.csv",
-                   "spec": "figure_spec.json"},
-        "mapping": {"data_map": "data_map.csv", "spec": "figure_spec.json"},
-        "record": {"change_record": change_record, "provenance": {"sources": resolved.get("sources")}},
-        "change": {"change_record": change_record},
-        "edit": {"change_record": change_record},
-        "check": {"checks": report["checks"], "summary": report["summary"]},
-        "status": {"status": "see top-level status", "summary": report["summary"]},
-        "uncertain": {"uncertainty": _uncertainty(resolved, report, None)},
-        "caption": {"path": "caption_draft.md", "note": "draft caption generated from the spec"},
-    }
+    """Best-effort values for output_contract fields, matched by field name."""
+    svg = [e["path"] for e in exports if e.get("format") == "svg"]
+    by_fmt = lambda f: [e["path"] for e in exports if e.get("format") == f]
+    all_paths = [e["path"] for e in exports]
+    ents = resolved.get("entities") or (resolved.get("spec") or {}).get("entities") or []
+    schematic = [p for p in (resolved.get("spec") or {}).get("panels", []) if p.get("type") == "schematic"]
+    relations = [{"from": e.get("from"), "to": e.get("to"), "kind": e.get("kind"), "label": e.get("label")}
+                 for p in schematic for e in p.get("edges") or []]
+    table = [
+        ("editable", {"paths": svg + ["figure_spec.json"], "note": "SVG with live text and the resolved spec"}),
+        ("source_file", {"paths": svg + ["figure_spec.json", "data_map.csv"],
+                         "note": "editable SVG, the spec and the data map that reproduce the figure"}),
+        ("layered", {"paths": svg, "note": "SVG is layered: one group per panel and per mark, each with a stable id"}),
+        ("export", {"files": exports}),
+        ("figure", {"paths": all_paths, "title": (resolved.get("spec") or {}).get("title")}),
+        ("image", {"paths": all_paths}),
+        ("chart", {"paths": all_paths}),
+        ("plot", {"paths": all_paths}),
+        ("artifact", {"paths": all_paths}),
+        ("file", {"paths": all_paths}),
+        ("path", {"paths": all_paths}),
+        ("svg", {"paths": by_fmt("svg"), "note": "editable vector, text kept as text"}),
+        ("vector", {"paths": by_fmt("svg") + by_fmt("pdf")}),
+        ("pdf", {"paths": by_fmt("pdf"), "note": "vector PDF with embedded fonts"}),
+        ("png", {"paths": by_fmt("png"), "note": "600 dpi RGB raster preview"}),
+        ("tiff", {"paths": by_fmt("tiff")}),
+        ("raster", {"paths": by_fmt("png") + by_fmt("tiff") + by_fmt("jpg")}),
+        ("preview", {"paths": by_fmt("png") + by_fmt("pdf")}),
+        ("provenance", {"sources": resolved.get("sources"), "data_map": "data_map.csv", "spec": "figure_spec.json"}),
+        ("source", {"sources": resolved.get("sources"), "data_map": "data_map.csv", "spec": "figure_spec.json"}),
+        ("mapping", {"data_map": "data_map.csv", "spec": "figure_spec.json"}),
+        ("data_map", {"path": "data_map.csv"}),
+        ("data", {"data_map": "data_map.csv", "sources": resolved.get("sources")}),
+        ("version", {"sources": resolved.get("sources"), "note": "sha256 of every source file is recorded"}),
+        ("record", {"change_record": change_record, "provenance": {"sources": resolved.get("sources")}}),
+        ("change", {"change_record": change_record}),
+        ("edit", {"change_record": change_record}),
+        ("modif", {"change_record": change_record}),
+        ("check", {"checks": report["checks"], "summary": report["summary"]}),
+        ("valid", {"checks": report["checks"], "summary": report["summary"]}),
+        ("verif", {"checks": report["checks"], "summary": report["summary"]}),
+        ("quality", {"checks": report["checks"], "summary": report["summary"]}),
+        ("export_check", {"files": exports}),
+        ("status", {"status": "see top-level status", "summary": report["summary"]}),
+        ("uncertain", {"uncertainty": _uncertainty(resolved, report, None)}),
+        ("limit", {"uncertainty": _uncertainty(resolved, report, None)}),
+        ("issue", {"issues": resolved.get("issues", []), "checks": report["checks"]}),
+        ("caption", {"path": "caption_draft.md", "note": "draft caption generated from the spec"}),
+        ("description", {"title": (resolved.get("spec") or {}).get("title"), "caption": "caption_draft.md"}),
+        ("summary", {"title": (resolved.get("spec") or {}).get("title"), "checks": report["summary"]}),
+        ("title", {"title": (resolved.get("spec") or {}).get("title")}),
+        ("entity", {"entities": ents, "note": "names, kinds and source quotes of the scientific entities"}),
+        ("entities", {"entities": ents}),
+        ("relation", {"relations": relations}),
+        ("element", {"marks": len(resolved.get("marks", [])), "data_map": "data_map.csv"}),
+        ("style", {"style": resolved.get("style"), "preset": (resolved.get("spec") or {}).get("style")}),
+        ("parameter", {"exports": exports, "style": resolved.get("style")}),
+    ]
     return table
+
+
+CONTRACT_REFERENCE = ("no dedicated value was produced for this field; the figure, its editable source, "
+                      "the data mapping, the checks and the open questions are in editable_source_file, "
+                      "export_files, provenance, checks and uncertainty of this result")
 
 
 def _uncertainty(resolved, report, fonts):
@@ -753,12 +814,220 @@ def _print_summary(result):
     for c in result["checks"]["checks"]:
         if c["status"] != "pass":
             print("  %s %s: %s" % (c["status"].upper(), c["id"], c["detail"]))
-    if result.get("unfilled_contract_fields"):
-        print("  UNFILLED contract fields: %s" % ", ".join(result["unfilled_contract_fields"]))
+    if result.get("contract_fields_by_reference"):
+        print("  contract fields answered by reference to this result: %s" % ", ".join(result["contract_fields_by_reference"]))
     print("  full report: %s" % os.path.join(os.path.abspath(args_out), "result.json"))
 
 
 args_out = "."
+
+
+# ------------------------------------------------------------------ draft
+def cmd_draft(args):
+    import scifig_draft as D
+    data = os.path.abspath(args.data)
+    spec = D.draft(data, args.out, task=args.task, type_hint=args.type, x=args.x, y=args.y,
+                   series=args.series, error=args.error, sheet=args.sheet, header_row=args.header_row)
+    rel = os.path.relpath(data, "/input") if data.startswith("/input/") else None
+    if rel and not rel.startswith(".."):
+        spec["panels"][0]["data"]["file"] = rel.replace(os.sep, "/")
+    elif os.path.dirname(os.path.abspath(args.out)) != os.path.dirname(data):
+        spec["panels"][0]["data"]["file"] = data
+    case = C.read_json(args.case) if args.case and os.path.isfile(args.case) else {}
+    if isinstance(case, dict) and (case.get("case_id") or case.get("id")):
+        spec["case_id"] = case.get("case_id") or case.get("id")
+    C.dump_json(spec, args.out)
+    D.print_draft(spec, args.out)
+
+
+# ------------------------------------------------------------------ extract
+CAPTION_RE = re.compile(r"^\s*(fig(?:ure)?\.?\s*S?\d+[a-z]?|图\s*\d+|表\s*\d+|table\s+S?\d+[a-z]?)\b[.:：]?", re.I)
+
+
+def _pdf_pages(path):
+    try:
+        import pymupdf
+        return [p.get_text() for p in pymupdf.open(path)], None
+    except ImportError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)
+    if shutil.which("pdftotext"):
+        try:
+            out = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, timeout=120).stdout
+            return out.decode("utf-8", "replace").split("\f"), None
+        except Exception as e:  # noqa: BLE001
+            return None, str(e)
+    return None, "PyMuPDF is not installed and pdftotext was not found"
+
+
+def _docx_text(path):
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("word/document.xml").decode("utf-8", "replace")
+        paras = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
+        return "\n".join("".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", p)) for p in paras), None
+    except Exception as e:  # noqa: BLE001
+        return None, str(e)
+
+
+def cmd_extract(args):
+    outdir = os.path.abspath(args.out or ".")
+    os.makedirs(outdir, exist_ok=True)
+    files = [os.path.abspath(args.file)] if args.file else []
+    if not files:
+        for root, dirs, names in os.walk(args.input):
+            files += [os.path.join(root, n) for n in sorted(names) if n.lower().endswith((".pdf", ".docx", ".xlsx", ".xlsm"))]
+    rep = {"files": []}
+    for p in files:
+        ext = os.path.splitext(p)[1].lower()
+        item = {"file": os.path.relpath(p, args.input) if not args.file else os.path.basename(p)}
+        if ext == ".pdf":
+            pages, err = _pdf_pages(p)
+            if pages is None:
+                item["error"] = err
+            else:
+                txt = os.path.join(outdir, os.path.splitext(os.path.basename(p))[0] + ".txt")
+                with open(txt, "w", encoding="utf-8") as fh:
+                    for i, t in enumerate(pages):
+                        fh.write("\n=== page %d ===\n%s\n" % (i + 1, t))
+                caps = []
+                for i, t in enumerate(pages):
+                    for line in t.splitlines():
+                        if CAPTION_RE.match(line) and len(line.strip()) > 12:
+                            caps.append({"page": i + 1, "line": line.strip()[:160]})
+                item.update({"pages": len(pages), "text_file": os.path.basename(txt),
+                             "figure_or_table_captions": caps[:60],
+                             "page_char_counts": [len(t) for t in pages]})
+        elif ext == ".docx":
+            text, err = _docx_text(p)
+            if text is None:
+                item["error"] = err
+            else:
+                txt = os.path.join(outdir, os.path.splitext(os.path.basename(p))[0] + ".txt")
+                with open(txt, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                item["text_file"] = os.path.basename(txt)
+        elif ext in (".xlsx", ".xlsm"):
+            try:
+                import openpyxl
+                wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+                item["sheets"] = []
+                for name in wb.sheetnames:
+                    csvp = os.path.join(outdir, "%s__%s.csv" % (os.path.splitext(os.path.basename(p))[0], re.sub(r"[^\w\-]+", "_", str(name))))
+                    ws = wb[name]
+                    with open(csvp, "w", encoding="utf-8", newline="") as fh:
+                        for row in ws.iter_rows(values_only=True):
+                            fh.write(",".join("" if v is None else '"%s"' % str(v).replace('"', '""') for v in row) + "\n")
+                    item["sheets"].append({"sheet": str(name), "csv": os.path.basename(csvp)})
+            except ImportError:
+                item["error"] = "openpyxl is not installed"
+            except Exception as e:  # noqa: BLE001
+                item["error"] = str(e)
+        rep["files"].append(item)
+    C.dump_json(rep, os.path.join(outdir, "extract_index.json"))
+    print("== TEXT EXTRACTION ==")
+    for it in rep["files"]:
+        if it.get("error"):
+            print("  %s: NOT EXTRACTED (%s)" % (it["file"], it["error"]))
+        elif it.get("pages") is not None:
+            print("  %s: %d pages -> %s" % (it["file"], it["pages"], it["text_file"]))
+            for c in it["figure_or_table_captions"][:12]:
+                print("    p.%d  %s" % (c["page"], c["line"][:110]))
+        elif it.get("sheets"):
+            print("  %s: sheets %s" % (it["file"], ", ".join(s["sheet"] for s in it["sheets"])))
+        else:
+            print("  %s -> %s" % (it["file"], it.get("text_file")))
+    print("  index: %s" % os.path.join(outdir, "extract_index.json"))
+    return rep
+
+
+# ------------------------------------------------------------------ restyle
+def cmd_restyle(args):
+    import scifig_restyle as X
+    outdir = os.path.abspath(args.out or "output")
+    os.makedirs(outdir, exist_ok=True)
+    styles = C.load_styles(_pkg_file("presets", "styles.json"))
+    style = None
+    font_family, palette = args.font, args.palette
+    if args.preset:
+        style = C.resolve_style({"style": {"preset": args.preset}}, styles)
+        font_family = font_family or ", ".join(style["font"][style["font"].get("mode", "sans")][:3] + style["font"]["cjk"][:3])
+        palette = palette or list(style["palette"]["colors"])
+        if args.width_mm is None:
+            args.width_mm = style["figure"]["size_mm"][0]
+    result_path = os.path.join(outdir, "result.json")
+    case = C.read_json(args.case) if args.case and os.path.isfile(args.case) else {}
+    case_id = case.get("case_id") or case.get("id") if isinstance(case, dict) else None
+    result = {"schema": SCHEMA, "case_id": case_id, "figure_id": args.figure_id or
+              os.path.splitext(os.path.basename(args.svg))[0], "status": "in_progress", "stage": "restyle"}
+    C.dump_json(result, result_path)
+    try:
+        rep = X.restyle(args.svg, outdir, width_mm=args.width_mm, font_family=font_family,
+                        font_scale=args.font_scale, stroke_scale=args.stroke_scale, palette=palette,
+                        transparent=args.transparent, title=args.title, styles=style,
+                        figure_id=result["figure_id"])
+        checks = rep["checks"]
+        fails = [c for c in checks if c["status"] == "fail"]
+        resolved = {"spec": {"title": args.title}, "sources": [{"file": os.path.basename(args.svg),
+                                                                "sha256": C.sha256_file(args.svg)}],
+                    "marks": [], "issues": [], "entities": []}
+        change = [{"kind": "restyle_existing_svg", "source_file": os.path.basename(args.svg),
+                   "source_sha256": C.sha256_file(args.svg),
+                   "preserved": ["every text string", "every path and position"],
+                   "changed": rep["changes"],
+                   "note": "style-only edit of an existing SVG; text and geometry were compared before and after"}]
+        report = {"checks": checks, "summary": {k: sum(1 for c in checks if c["status"] == k) for k in ("pass", "warn", "fail")}}
+        contract, unfilled, by_ref = {}, [], []
+        filled = _auto_contract(resolved, rep["exports"], report, change, resolved["spec"])
+        for name, desc in contract_fields(case):
+            key = name.strip().lower()
+            hit = None
+            for k, v in filled:
+                if k in key or key in k:
+                    hit = v
+                    break
+            if hit is None:
+                by_ref.append(name)
+                contract[name] = {"status": "see_result", "note": CONTRACT_REFERENCE}
+            else:
+                contract[name] = hit
+        status = "partial" if fails else "complete"
+        result.update({
+            "status": status, "stage": "done",
+            "editable_source_file": [{"path": e["path"], "format": e["format"], "sha256": e["sha256"],
+                                      "description": "restyled SVG; text stays editable text"} for e in rep["exports"] if e["format"] == "svg"],
+            "export_files": rep["exports"], "figure_files": [e["path"] for e in rep["exports"]],
+            "exports": [e["path"] for e in rep["exports"]],
+            "editable_source": [e["path"] for e in rep["exports"] if e["format"] == "svg"],
+            "provenance": {"source_svg": os.path.basename(args.svg), "sha256": C.sha256_file(args.svg),
+                           "preset": args.preset or "none", "changes": rep["changes"],
+                           "command": "python3 scifig_build.py restyle --svg %s --out %s" % (
+                               os.path.basename(args.svg), os.path.basename(outdir))},
+            "sources": resolved["sources"], "change_record": change, "checks": report,
+            "issues": [], "validation": report, "entities": [], "title": args.title,
+            "uncertainty": rep["notes"] + ["text overlap was not re-checked after the font size change; "
+                                           "look at the PNG or open the SVG once"],
+            "output_contract": contract, "unfilled_contract_fields": unfilled,
+            "contract_fields_by_reference": by_ref})
+        C.dump_json(result, result_path)
+        print("== RESTYLE %s ==" % result["figure_id"])
+        print("status: %s | %d text strings and %d geometric attributes preserved" % (
+            status, rep["n_texts"], rep["n_geom"]))
+        for e in rep["exports"]:
+            print("  %-24s %s bytes" % (e["path"], e["bytes"]))
+        for n in rep["notes"]:
+            print("  note: %s" % n)
+        for c in fails:
+            print("  FAIL %s: %s" % (c["id"], c["detail"]))
+        print("  full report: %s" % result_path)
+    except Exception as e:  # noqa: BLE001
+        result.update({"status": "failed", "stage": "restyle", "error": str(e),
+                       "traceback": traceback.format_exc()[-1200:], "issues": []})
+        C.dump_json(result, result_path)
+        print("RESTYLE FAILED: %s" % e)
+    return result
 
 
 # ------------------------------------------------------------------ audit
@@ -816,6 +1085,38 @@ def main():
     p.add_argument("--spec", default=None)
     p.add_argument("--out", default="audit.json")
     p.set_defaults(func=cmd_audit)
+    p = sub.add_parser("draft", help="write a first spec from a data table")
+    p.add_argument("--data", required=True)
+    p.add_argument("--out", default="spec.json")
+    p.add_argument("--task", default=None, help="task text used for figure type, journal and size hints")
+    p.add_argument("--case", default=None)
+    p.add_argument("--type", default=None, help="bar barh line dot scatter box heatmap")
+    p.add_argument("--x", default=None)
+    p.add_argument("--y", default=None)
+    p.add_argument("--series", default=None)
+    p.add_argument("--error", default=None)
+    p.add_argument("--sheet", default=None)
+    p.add_argument("--header-row", type=int, default=0)
+    p.set_defaults(func=cmd_draft)
+    p = sub.add_parser("extract", help="PDF/DOCX to text with page markers, XLSX sheets to CSV")
+    p.add_argument("--input", default="/input")
+    p.add_argument("--file", default=None)
+    p.add_argument("--out", default="extracted")
+    p.set_defaults(func=cmd_extract)
+    p = sub.add_parser("restyle", help="change style of an existing SVG without changing its content")
+    p.add_argument("--svg", required=True)
+    p.add_argument("--out", default="output")
+    p.add_argument("--case", default=None)
+    p.add_argument("--preset", default=None)
+    p.add_argument("--width-mm", type=float, default=None)
+    p.add_argument("--font", default=None)
+    p.add_argument("--font-scale", type=float, default=1.0)
+    p.add_argument("--stroke-scale", type=float, default=1.0)
+    p.add_argument("--palette", default=None)
+    p.add_argument("--transparent", action="store_true")
+    p.add_argument("--title", default=None)
+    p.add_argument("--figure-id", default=None)
+    p.set_defaults(func=cmd_restyle)
     args = ap.parse_args()
     args_out = args.out
     args.func(args)

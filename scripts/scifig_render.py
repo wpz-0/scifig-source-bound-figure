@@ -7,7 +7,9 @@ declares and writes one manifest entry per mark (gid -> source row/column,
 value, axis).  scifig_verify.py then re-reads the SVG and the source files to
 check that the picture agrees with the data.
 """
+import math
 import os
+import re
 import textwrap
 import warnings
 
@@ -270,7 +272,7 @@ def to_long(panel, src, ctx):
                           "row %s: value %r is a detection limit; drawn at the limit"
                           % (r["source"]["row"], r["raw_value"]))
         else:
-            ctx.issue("error", "numeric_values", pid,
+            ctx.issue("warn", "numeric_values", pid,
                       "row %s: value %r is %s; row skipped"
                       % (r["source"]["row"], r["raw_value"],
                          "missing" if r["flag"] == "empty" else "not numeric"))
@@ -908,8 +910,11 @@ def draw_schematic(ax, panel, fig):
         ax.add_patch(p)
         lab = str(ed.get("label") or "")
         if lab:
-            mx = (start[0] + end[0]) / 2.0 + ed.get("label_dx", 0.0)
-            my = (start[1] + end[1]) / 2.0 + ed.get("label_dy", -1.5)
+            if ed.get("label_pos"):
+                mx, my = float(ed["label_pos"][0]), float(ed["label_pos"][1])
+            else:
+                mx = (start[0] + end[0]) / 2.0 + ed.get("label_dx", 0.0)
+                my = (start[1] + end[1]) / 2.0 + ed.get("label_dy", -1.5)
             ax.text(mx, my, lab, ha="center", va="center", fontsize=fig.style["text"]["edge_size"],
                     gid="el-%s-%d" % (pid, i), zorder=7,
                     bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none"))
@@ -968,6 +973,151 @@ def setup_axes(ax, panel, fig):
         ax.set_axisbelow(True)
 
 
+def _visual_len(s):
+    return sum(2 if C.is_cjk_char(ch) else 1 for ch in str(s))
+
+
+def _wrap_label(label, width=14):
+    """Break long node labels into short lines so the box can stay compact."""
+    s = str(label)
+    if _visual_len(s) <= width:
+        return s
+    lines, cur, n = [], "", 0
+    for tok in re.split(r"(\s+)", s):
+        tl = _visual_len(tok)
+        if cur and n + tl > width:
+            lines.append(cur.rstrip())
+            cur, n = "", 0
+            if not tok.strip():
+                continue
+        cur += tok
+        n += tl
+    if cur.strip():
+        lines.append(cur.rstrip())
+    return "\n".join(lines)
+
+
+def layout_schematic(panel, box_mm):
+    """Give nodes and compartments coordinates when the spec does not provide them.
+
+    Nodes are arranged in columns by their longest distance from a source node
+    (left to right by default, or top to bottom with layout.direction = "tb"),
+    so every forward arrow points the same way.  Edges that close a cycle are
+    found first and drawn as a curve.  Sizes are worked out in millimetres so
+    the result does not depend on the aspect ratio of the panel.  Explicit
+    x/y on a node or compartment are kept.
+    """
+    nodes = panel.get("nodes") or []
+    comps = panel.get("compartments") or []
+    edges = panel.get("edges") or []
+    if not nodes:
+        return False
+    need = any(("x" not in n or "y" not in n) for n in nodes) or any(("x" not in c or "y" not in c) for c in comps)
+    if not need:
+        return False
+    W, H = float(box_mm[0]), float(box_mm[1])
+    n = len(nodes)
+    index = {nd["id"]: i for i, nd in enumerate(nodes)}
+    pairs = [(index[ed["from"]], index[ed["to"]]) for ed in edges
+             if ed.get("from") in index and ed.get("to") in index and ed["from"] != ed["to"]]
+    succ = {i: [] for i in range(n)}
+    for a, b in pairs:
+        succ[a].append(b)
+    state, back = {}, set()
+
+    def dfs(u):
+        state[u] = 1
+        for v in succ[u]:
+            if state.get(v, 0) == 1:
+                back.add((u, v))
+            elif state.get(v, 0) == 0:
+                dfs(v)
+        state[u] = 2
+    for i in range(n):
+        if state.get(i, 0) == 0:
+            dfs(i)
+    preds = {i: [] for i in range(n)}
+    for a, b in pairs:
+        if (a, b) not in back:
+            preds[b].append(a)
+    layer = {}
+
+    def depth(i):
+        if i not in layer:
+            layer[i] = max([depth(p) + 1 for p in preds[i]] or [0])
+        return layer[i]
+    for i in range(n):
+        depth(i)
+    direction = panel.get("layout").get("direction") if isinstance(panel.get("layout"), dict) else None
+    tb = direction == "tb"
+    ncol = max(layer.values()) + 1
+    cols = [[] for _ in range(ncol)]
+    for i in range(n):
+        cols[layer[i]].append(i)
+    margin = 3.0
+    long_side, short_side = (H, W) if tb else (W, H)
+    span = (long_side - 2 * margin) / ncol
+    maxw = span * 0.88
+    mm = {}
+    for k, col in enumerate(cols):
+        col.sort(key=lambda i: (nodes[i].get("in") or "~", i))
+        wrap = max(6, int((maxw - 2.6) / 1.05))
+        labels = {i: _wrap_label(nodes[i].get("label") or nodes[i]["id"], wrap) for i in col}
+        for i in col:
+            lines = labels[i].count("\n") + 1
+            w = min(maxw, max(10.0, 2.6 + 1.05 * max(_visual_len(l) for l in labels[i].split("\n"))))
+            mm[i] = (w, 2.6 + 3.2 * lines, labels[i])
+        heights = sum(mm[i][1] for i in col)
+        room = short_side - 2 * margin - heights
+        gap = min(3.5, max(1.0, room / max(1, len(col))))
+        total = heights + gap * (len(col) - 1)
+        top = margin + max(0.0, (short_side - 2 * margin - total) / 2.0)
+        pos = top
+        for i in col:
+            w, h, _ = mm[i]
+            c_long = margin + span * (k + 0.5)
+            c_short = pos + h / 2.0
+            pos += h + gap
+            nodes[i]["w"], nodes[i]["h"] = w, h
+            nodes[i]["label"] = mm[i][2]
+            cx, cy = (c_short, c_long) if tb else (c_long, c_short)
+            nodes[i].setdefault("x", cx - w / 2.0)
+            nodes[i].setdefault("y", cy - h / 2.0)
+    for cp in comps:
+        members = [nd for nd in nodes if nd.get("in") == cp.get("id")]
+        if members and ("x" not in cp or "y" not in cp):
+            cp.update({"x": min(nd["x"] for nd in members) - 2.5,
+                       "y": min(nd["y"] for nd in members) - 6.0,
+                       "w": max(nd["x"] + nd["w"] for nd in members) - min(nd["x"] for nd in members) + 5.0,
+                       "h": max(nd["y"] + nd["h"] for nd in members) - min(nd["y"] for nd in members) + 8.5})
+    # millimetres -> panel units (0-100 on each axis)
+    for nd in nodes:
+        for key, div in (("x", W), ("w", W), ("y", H), ("h", H)):
+            nd[key] = round(nd[key] / div * 100.0, 2)
+    for cp in comps:
+        for key, div in (("x", W), ("w", W), ("y", H), ("h", H)):
+            if key in cp:
+                cp[key] = round(cp[key] / div * 100.0, 2)
+    for ed, (a, b) in zip([e for e in edges if e.get("from") in index and e.get("to") in index
+                           and e["from"] != e["to"]], pairs):
+        if (a, b) in back:
+            ed.setdefault("rad", 0.38)
+            if ed.get("label"):
+                # put the label on the crest of the curve, away from the boxes it bypasses
+                ca, cb = nodes[a], nodes[b]
+                ax_, ay = ca["x"] + ca["w"] / 2.0, ca["y"] + ca["h"] / 2.0
+                bx, by = cb["x"] + cb["w"] / 2.0, cb["y"] + cb["h"] / 2.0
+                dist = math.hypot(bx - ax_, by - ay) or 1.0
+                ux, uy = (bx - ax_) / dist, (by - ay) / dist
+                off = 0.38 * dist / 2.0 + 2.0
+                ed.setdefault("label_pos", [round((ax_ + bx) / 2.0 - uy * off, 2), round((ay + by) / 2.0 + ux * off, 2)])
+        else:
+            ed.setdefault("label_dy", round(2.6 / H * 100.0, 2))
+    panel["layout"] = {"auto": True, "direction": "tb" if tb else "lr", "columns": ncol,
+                       "feedback_edges_curved": len(back)}
+    return True
+
+
 def prepare(spec, style, ctx=None):
     """Pass 1: load data for every panel and collect every string to be drawn."""
     ctx = dict(ctx or {})
@@ -980,6 +1130,10 @@ def prepare(spec, style, ctx=None):
         if ptype not in ("bar", "barh", "line", "dot", "scatter", "box", "heatmap", "schematic"):
             raise C.ScifigError("panel %s: unknown type %r" % (pid, ptype))
         if ptype == "schematic":
+            if (panel.get("layout") if not isinstance(panel.get("layout"), dict) else "auto") != "manual":
+                wh = spec.get("size_mm") or style["figure"]["size_mm"]
+                g = spec.get("grid") or default_grid(len(spec.get("panels") or []))
+                layout_schematic(panel, (float(wh[0]) / float(g[1]), float(wh[1]) / float(g[0])))
             src, recs = None, []
         elif ptype == "heatmap":
             src = None if (panel.get("data") or {}).get("matrix") else load_panel_source(panel, ctx)

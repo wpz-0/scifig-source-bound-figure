@@ -1,0 +1,12 @@
+{"schema":"scifig-spec/1","figure_id":"fig_s","title":"示例机制图（自动布局）","watermark":"示例 EXAMPLE","size_mm":[120,60],"style":{"preset":"default"},
+ "panels":[{"id":"a","type":"schematic",
+  "compartments":[{"id":"nuc","label":"细胞核"},{"id":"cyto","label":"细胞质"}],
+  "nodes":[{"id":"TP53","label":"TP53","kind":"gene","style":"italic","in":"nuc"},
+           {"id":"p53","label":"p53 蛋白","kind":"protein","in":"nuc"},
+           {"id":"BAX","label":"BAX","kind":"gene","style":"italic","in":"nuc"},
+           {"id":"mito","label":"线粒体","kind":"process","in":"cyto"},
+           {"id":"apop","label":"凋亡 Apoptosis","kind":"process","in":"cyto"},
+           {"id":"stress","label":"DNA 损伤 Stress","kind":"condition"}],
+  "edges":[{"from":"stress","to":"TP53","kind":"activates"},{"from":"TP53","to":"p53","kind":"converts","label":"转录翻译"},
+           {"from":"p53","to":"BAX","kind":"activates"},{"from":"BAX","to":"mito","kind":"activates"},{"from":"mito","to":"apop","kind":"activates"},
+           {"from":"apop","to":"TP53","kind":"inhibits","label":"反馈"}]}]}

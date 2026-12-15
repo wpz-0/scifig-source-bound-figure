@@ -14,6 +14,11 @@ python3 ../../scripts/scifig_build.py build --spec spec.json --out output
 - `bar_line/spec.json`：图表规格。面板 a 为分组柱状图（标准差误差线、数值标签、样本量标注、显著性括号）；面板 b 为两条折线加误差带（内联数据）。图幅按 Nature 单栏 89 × 60 mm，带“示例 EXAMPLE”水印。
 - `bar_line/data/example_source_data.csv`：面板 a 的源数据（虚构）。
 
+## 其他示例
+
+- `schematic_auto/spec.json`：一张不写坐标的机制图。运行 `python3 ../../scripts/scifig_build.py build --spec spec.json --out output`，节点会按关系自动分层排布。
+- `restyle/input/example.svg`：一个手写的小 SVG。运行 `python3 ../../scripts/scifig_build.py restyle --svg input/example.svg --preset nature --palette okabe-ito --out output`，可以看到只改样式、文字和位置不变的效果。
+
 ## 示意输出
 
 `bar_line/output/` 中保存了文本类输出：

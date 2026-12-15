@@ -45,6 +45,7 @@
 | `annotations` | 否 | 自由文字标注 `{"x", "y", "text", "ha", "va", "source"}`（数据坐标） |
 | `legend` | 否 | `{"loc": "upper right", "ncol": 2, "hide": false, "title": "..."}` |
 | `compartments` | 示意图 | 空间区域数组 |
+| `layout` | 否 | 示意图自动布局：`{"direction": "lr"}`（默认，从左到右）或 `"tb"`（从上到下）；`"manual"` 关闭自动布局 |
 | `nodes` | 示意图 | 实体节点数组 |
 | `edges` | 示意图 | 关系数组 |
 
@@ -157,7 +158,7 @@
 | 字段 | 内容 |
 |-|-|
 | `schema`、`case_id`、`figure_id` | 标识 |
-| `status` | `complete`（无错误）、`partial`（有跳过的数据、缺字体、未填契约字段或校验失败）、`failed`（构建中断） |
+| `status` | `complete`（没有错误级问题）、`partial`（缺字体或有校验失败；被跳过的数据行作为警告列在 `issues` 中）、`failed`（构建中断） |
 | `stage` | 结束时所在的阶段：`loading`、`preparing data`、`drawing`、`exporting`、`verifying`、`done` |
 | `editable_source_file` | SVG、解析后的规格、数据映射表及其 sha256 |
 | `export_files` | 每个导出件的格式、尺寸、分辨率、字体嵌入、色彩模式、sha256 |
@@ -169,3 +170,19 @@
 | `output_contract` | 按案例 `output_contract` 的字段名逐项填写的值 |
 | `unfilled_contract_fields` | 未能填写、需在规格 `result_fields` 中补充的字段 |
 | `caption_draft` | 图注草稿文件名 |
+
+## 自动布局（示意图）
+
+节点和区室没有写 `x`、`y` 时，`build` 会自动排布：
+
+- 按关系给节点分层：某节点的层号 = 它所有上游节点的最大层号 + 1，所以每条向前的箭头方向一致。构成环路的返回边先被识别出来，不参与分层，并自动画成弧线（`rad`）。
+- 节点大小按文字长度以毫米计算，长标签自动折行；每层的节点在该层内垂直居中，同一区室的节点相邻。
+- 声明了 `in` 的节点所在的区室自动扩展到包住这些节点。
+- 边的标签默认放在线的下方；返回边的标签放在弧线附近，也可用 `label_pos: [x, y]` 指定。
+
+结果写回 `figure_spec.json` 的 `panels[].nodes`、`compartments` 和 `layout`。需要精确控制时直接给坐标（0–100），校验器会按给定坐标核对。
+
+## 草稿与改样式命令的输出
+
+- `draft` 生成的规格多一个 `_draft` 对象，记录数据文件、判断出的图型、判断理由和从任务原文读到的提示。`build` 会忽略它。
+- `restyle` 的 `result.json` 中 `change_record[0].changed` 列出实际改动的项：`size_mm`、`font_scale`、`font_family`、`fill_colours`、`background`、`stroke_widths_changed`；`checks` 中 `text_preserved` 和 `geometry_preserved` 证明文字与图形位置未变。
